@@ -1,0 +1,160 @@
+#include <Arduino.h>
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+
+#define SDA_PIN 26
+#define SCL_PIN 25
+#define SPEAKER_PIN 13 // buzzer on GPIO13
+
+// LED pins (output-capable)
+#define LED_RED_PIN 32
+#define LED_GREEN_PIN 33
+#define LED_WHITE_PIN 14
+
+// Select buzzer type
+#define BUZZER_ACTIVE true // true: active buzzer (steady HIGH)
+#define BUZZER_PASSIVE false // true: passive piezo (PWM tone)
+
+// LEDC (PWM) for passive buzzers
+#define BEEP_CHANNEL 0
+#define BEEP_RES_BITS 10
+
+// Passive piezo loudness tips: near resonance (2–4 kHz), >50% duty
+#define PASSIVE_FREQ_HZ 4000
+#define PASSIVE_DUTY_PCT 100 // 80% duty for stronger drive (0–100)
+
+// Beep pattern (make it longer here)
+#define BEEP_ON_MS 1200
+#define BEEP_OFF_MS 300
+
+LiquidCrystal_I2C* lcd = nullptr;
+
+uint8_t findLcdAddress() {
+const uint8_t commonAddrs[] = {0x27, 0x3F};
+for (uint8_t a : commonAddrs) {
+Wire.beginTransmission(a);
+if (Wire.endTransmission() == 0) return a;
+}
+for (uint8_t addr = 0x03; addr <= 0x77; addr++) {
+Wire.beginTransmission(addr);
+if (Wire.endTransmission() == 0) return addr;
+}
+return 0;
+}
+
+// Helpers for passive buzzer
+static inline uint32_t dutyFromPct(uint8_t pct, uint8_t bits) {
+uint32_t maxv = (1u << bits) - 1u;
+return (uint32_t)(maxv * pct) / 100u;
+}
+
+void startTonePassive(uint16_t freqHz, uint8_t dutyPct) {
+ledcSetup(BEEP_CHANNEL, freqHz, BEEP_RES_BITS);
+ledcAttachPin(SPEAKER_PIN, BEEP_CHANNEL);
+ledcWriteTone(BEEP_CHANNEL, freqHz);
+ledcWrite(BEEP_CHANNEL, dutyFromPct(dutyPct, BEEP_RES_BITS));
+}
+
+void stopTonePassive() {
+ledcWrite(BEEP_CHANNEL, 0);
+ledcWriteTone(BEEP_CHANNEL, 0);
+}
+
+// Start/stop beep (abstracted for active vs passive)
+void startBeep() {
+#if BUZZER_ACTIVE
+pinMode(SPEAKER_PIN, OUTPUT);
+digitalWrite(SPEAKER_PIN, HIGH);
+#else
+startTonePassive(PASSIVE_FREQ_HZ, PASSIVE_DUTY_PCT);
+#endif
+}
+
+void stopBeep() {
+#if BUZZER_ACTIVE
+digitalWrite(SPEAKER_PIN, LOW);
+#else
+stopTonePassive();
+#endif
+}
+
+void setup() {
+Serial.begin(115200);
+delay(100);
+
+// LEDs
+pinMode(LED_RED_PIN, OUTPUT);
+pinMode(LED_GREEN_PIN, OUTPUT);
+pinMode(LED_WHITE_PIN, OUTPUT);
+digitalWrite(LED_RED_PIN, LOW);
+digitalWrite(LED_GREEN_PIN, LOW);
+digitalWrite(LED_WHITE_PIN, LOW);
+
+// I2C
+Wire.begin(SDA_PIN, SCL_PIN);
+
+// LCD init
+uint8_t addr = findLcdAddress();
+if (addr == 0) {
+Serial.println("LCD not found on I2C. Check wiring/address.");
+} else {
+Serial.print("LCD found at 0x");
+Serial.println(addr, HEX);
+lcd = new LiquidCrystal_I2C(addr, 16, 2);
+lcd->init();
+lcd->backlight();
+lcd->setCursor(0, 0);
+lcd->print("ESP32 + LCD1602");
+lcd->setCursor(0, 1);
+lcd->print("Addr: 0x");
+char buf[5];
+sprintf(buf, "%02X", addr);
+lcd->print(buf);
+}
+}
+
+void loop() {
+static uint32_t t_lcd = millis();
+static uint32_t t_beep = millis();
+static bool beeping = false;
+static uint32_t counter = 0;
+
+// LCD refresh
+if (millis() - t_lcd >= 1000) {
+t_lcd += 1000;
+counter++;
+if (lcd) {
+lcd->setCursor(0, 0);
+lcd->print("ESP32 LCD OK ");
+lcd->setCursor(0, 1);
+lcd->print("Count: ");
+lcd->print(counter);
+lcd->print(" ");
+}
+}
+
+digitalWrite(LED_RED_PIN, HIGH);
+
+// Longer, louder pattern: 1200 ms ON, 300 ms OFF
+if (!beeping) {
+startBeep();
+beeping = true;
+t_beep = millis();
+// LEDs ON while beeping
+//digitalWrite(LED_RED_PIN, HIGH);
+digitalWrite(LED_GREEN_PIN, HIGH);
+digitalWrite(LED_WHITE_PIN, LOW);
+} else {
+if (millis() - t_beep >= BEEP_ON_MS) {
+stopBeep();
+beeping = false;
+t_beep = millis();
+// LEDs OFF during pause
+//digitalWrite(LED_RED_PIN, LOW);
+digitalWrite(LED_GREEN_PIN, LOW);
+digitalWrite(LED_WHITE_PIN, HIGH);
+
+delay(BEEP_OFF_MS); // short pause; non-blocking alternative would track another timer
+}
+}
+}
